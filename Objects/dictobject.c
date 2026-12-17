@@ -7581,17 +7581,25 @@ _PyObject_StoreInstanceAttribute(PyObject *obj, PyObject *name, PyObject *value)
 {
     PyDictValues *values = _PyObject_InlineValues(obj);
     if (!FT_ATOMIC_LOAD_UINT8(values->valid)) {
-        PyDictObject *dict = _PyObject_GetManagedDict(obj);
+        PyDictObject *dict;
+        int res;
+#ifdef Py_GIL_DISABLED
+        Py_BEGIN_CRITICAL_SECTION(obj);
+#endif
+        dict = _PyObject_GetManagedDict(obj);
+        Py_XINCREF(dict);
+#ifdef Py_GIL_DISABLED
+        Py_END_CRITICAL_SECTION();
+#endif
         if (dict == NULL) {
             dict = (PyDictObject *)PyObject_GenericGetDict(obj, NULL);
             if (dict == NULL) {
                 return -1;
             }
-            int res = store_instance_attr_dict(obj, dict, name, value);
-            Py_DECREF(dict);
-            return res;
         }
-        return store_instance_attr_dict(obj, dict, name, value);
+        res = store_instance_attr_dict(obj, dict, name, value);
+        Py_DECREF(dict);
+        return res;
     }
 
 #ifdef Py_GIL_DISABLED
@@ -8035,6 +8043,9 @@ PyObject_ClearManagedDict(PyObject *obj)
             // values. We need to materialize the keys. Nothing can modify
             // this object, but we need to lock the dictionary.
             int err;
+            // Preserve the current exception in case detach_dict_from_object()
+            // fails with MemoryError (gh-152083).
+            PyObject *exc = PyErr_GetRaisedException();
             Py_BEGIN_CRITICAL_SECTION(dict);
             err = detach_dict_from_object(dict, obj);
             Py_END_CRITICAL_SECTION();
@@ -8055,6 +8066,7 @@ PyObject_ClearManagedDict(PyObject *obj)
                 clear_inline_values(_PyObject_InlineValues(obj));
                 Py_END_CRITICAL_SECTION();
             }
+            PyErr_SetRaisedException(exc);
         }
     }
     Py_CLEAR(_PyObject_ManagedDictPointer(obj)->dict);
